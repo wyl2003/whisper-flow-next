@@ -31,8 +31,17 @@ export interface Messages {
     dropIdleSubtitle: string
     estimatedPrice: string
     localMode: string
+    localModeTinyasr: string
     buttonIdle: string
     buttonLoading: string
+    status: {
+      decoding: string
+      loadingWasm: string
+      downloadingModel: string
+      detectingLanguage: string
+      loadingModel: string
+      transcribing: string
+    }
   }
   transcriptionSettings: {
     title: string
@@ -41,10 +50,24 @@ export interface Messages {
       placeholder: string
       description: string
     }
+    webgpuUnavailableBanner: {
+      title: string
+      description: string
+      switchButton: string
+    }
     webgpuModel: {
       label: string
       placeholder: string
       description: string
+    }
+    tinyasrBeam: {
+      label: string
+      placeholder: string
+      description: string
+    }
+    tinyasrPackHint: {
+      fixedLanguage: string
+      autoLanguage: string
     }
     language: {
       label: string
@@ -58,16 +81,19 @@ export interface Messages {
     temperature: {
       label: string
       description: string
+      disabledTinyasr: string
     }
     prompt: {
       label: string
       placeholder: string
       description: string
+      descriptionTinyasr: string
     }
     wordTimestamps: {
       label: string
       helperApi: string
       helperWebgpu: string
+      helperTinyasr: string
     }
   }
   history: {
@@ -79,6 +105,7 @@ export interface Messages {
     copySuccess: string
     copyErrorTitle: string
     copyErrorDescription: string
+    rtf: string
   }
   settingsPage: {
     title: string
@@ -88,6 +115,7 @@ export interface Messages {
       current: string
       api: string
       webgpu: string
+      tinyasr: string
     }
     fields: {
       apiKey: {
@@ -119,10 +147,13 @@ export interface Messages {
     transcriptionCompleteTitle: string
     transcriptionCompleteDescriptionApi: string
     transcriptionCompleteDescriptionWebgpu: string
+    transcriptionCompleteDescriptionTinyasr: string
     webgpuUnsupportedTitle: string
     webgpuUnsupportedDescription: string
     webgpuInitErrorTitle: string
     webgpuInitErrorDescription: string
+    tinyasrInitErrorTitle: string
+    tinyasrInitErrorDescription: string
     transcriptionFailedTitle: string
     transcriptionFailedDescription: string
   }
@@ -135,14 +166,24 @@ export interface Messages {
     webgpuGeneric: string
     audioContextUnsupported: string
     webgpuPipelineInit: string
+    tinyasrWorkerConflict: string
+    tinyasrGeneric: string
+    tinyasrModelDownload: string
+    tinyasrWasmInit: string
+    audioDecodeFailed: string
   }
   languageOptions: Option[]
   outputFormatOptions: Option[]
   historyOutputFormatOptions: Option[]
   transcriptionModeOptions: Option[]
   currencyOptions: Option[]
-  historyModeLabels: Record<string, string>
+  historyModeLabels: {
+    api: string
+    webgpu: string
+    tinyasr: string
+  } & Record<string, string>
   webgpuModelOptions: Option[]
+  tinyasrBeamOptions: Option[]
 }
 
 export type Locale = "en" | "zh"

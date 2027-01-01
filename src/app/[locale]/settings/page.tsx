@@ -14,9 +14,15 @@ import {
 } from "@/components/ui/select"
 import { useToast } from "@/components/ui/use-toast"
 import { useI18n } from "@/components/i18n-provider"
-import { useTranscriptionStore } from "@/store/transcription-store"
+import { useTranscriptionStore, type TranscriptionMode } from "@/store/transcription-store"
 
 export const runtime = "edge"
+
+const MODE_SUMMARY_KEYS: Record<TranscriptionMode, string> = {
+  api: "settingsPage.modeSummary.api",
+  webgpu: "settingsPage.modeSummary.webgpu",
+  tinyasr: "settingsPage.modeSummary.tinyasr",
+}
 
 export default function SettingsPage() {
   const {
@@ -40,7 +46,7 @@ export default function SettingsPage() {
     })
   }
 
-  const modeLabelKey = transcriptionMode === "webgpu" ? "settingsPage.modeSummary.webgpu" : "settingsPage.modeSummary.api"
+  const modeLabelKey = MODE_SUMMARY_KEYS[transcriptionMode] ?? "settingsPage.modeSummary.api"
   const modeLabel = t(modeLabelKey)
   const modeSummary = t("settingsPage.modeSummary.current", { mode: modeLabel })
   const currencyOptions = messages.currencyOptions

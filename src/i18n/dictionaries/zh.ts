@@ -16,6 +16,8 @@ export const zh: Messages = {
       "本地转录",
       "离线转录",
       "WebGPU",
+      "TinyASR",
+      "WebAssembly",
       "Whisper",
       "OpenAI",
       "隐私保护",
@@ -24,7 +26,7 @@ export const zh: Messages = {
     openGraph: {
       title: "Whisper Flow",
       description:
-        "免费、本地的语音转文字工具，支持 WebGPU 浏览器内转录，保护隐私且高效。",
+        "免费、本地的语音转文字工具，支持 WebGPU 与 TinyASR (WASM) 浏览器内离线转录，保护隐私且高效。",
     },
   },
   navigation: {
@@ -44,8 +46,17 @@ export const zh: Messages = {
     dropIdleSubtitle: "支持 MP3, WAV, M4A, MP4 等格式",
     estimatedPrice: "预估费用：{amount}",
     localMode: "本地 WebGPU 转录，无需 API 费用",
+    localModeTinyasr: "本地 TinyASR (WASM) 离线转录，无需 WebGPU 和 API 费用",
     buttonIdle: "开始转录",
     buttonLoading: "转录中 {progress}%",
+    status: {
+      decoding: "正在解码音频...",
+      loadingWasm: "正在加载 TinyASR 引擎...",
+      downloadingModel: "正在下载模型 {name} ({percent}%)",
+      detectingLanguage: "正在自动检测语言...",
+      loadingModel: "正在初始化语言模型...",
+      transcribing: "正在本地转录 ({percent}%)",
+    },
   },
   transcriptionSettings: {
     title: "转录设置",
@@ -53,12 +64,28 @@ export const zh: Messages = {
       label: "转录模式",
       placeholder: "选择转录模式",
       description:
-        "云端 API 需要有效的 API Key，WebGPU 会在浏览器本地执行推理（需支持 WebGPU 的浏览器，首次使用会加载模型耗时较长）",
+        "云端 API 需要有效的 API Key；本地 WebGPU 在支持 WebGPU 的浏览器内运行 Whisper；本地 TinyASR (CPU/WASM) 无需 WebGPU 即可离线运行，单语言包仅约 30–38 MB",
+    },
+    webgpuUnavailableBanner: {
+      title: "当前浏览器不支持 WebGPU",
+      description: "您可以切换到本地 TinyASR (WASM) 模式，在 CPU 上离线完成转录，无需 WebGPU。",
+      switchButton: "切换到本地 TinyASR",
     },
     webgpuModel: {
       label: "WebGPU 模型",
       placeholder: "选择模型",
       description: "模型越大准确率越高，但加载和推理速度也会越慢",
+    },
+    tinyasrBeam: {
+      label: "解码精度 (Beam Search)",
+      placeholder: "选择解码精度",
+      description: "Beam 4 准确率更高且支持提示词热词偏置；Beam 1 速度更快、CPU 占用更低",
+    },
+    tinyasrPackHint: {
+      fixedLanguage:
+        "当前语言包 {file} 约 {size}（另需 VAD 约 1.9 MB），首次使用自动下载并缓存到浏览器，后续可离线复用。",
+      autoLanguage:
+        "自动检测模式将按需加载语种识别模型（约 3.7 MB）和 VAD（约 1.9 MB），再下载对应语言包（约 30–38 MB）并缓存到浏览器。",
     },
     language: {
       label: "语言",
@@ -72,16 +99,20 @@ export const zh: Messages = {
     temperature: {
       label: "温度 ({value})",
       description: "较高的值会使输出更加随机，较低的值会使其更加集中和确定",
+      disabledTinyasr: "TinyASR 使用确定性束搜索解码，不支持温度参数",
     },
     prompt: {
       label: "提示词",
       placeholder: "添加特定的上下文或指导来改善转录质量...",
       description: "可以添加特定的上下文或指导来改善转录质量",
+      descriptionTinyasr:
+        "TinyASR 支持通过提示词进行热词与上下文偏置（如专有名词、行业术语；在 Beam 4 模式下生效）",
     },
     wordTimestamps: {
       label: "词级时间戳",
       helperApi: "为每个单词生成时间戳（仅在选择 JSON 格式时可用）",
       helperWebgpu: "WebGPU 模式暂不支持词级时间戳",
+      helperTinyasr: "在 JSON 输出中包含 TinyASR 原生词级时间戳（仅在选择 JSON 格式时可用）",
     },
   },
   history: {
@@ -93,6 +124,7 @@ export const zh: Messages = {
     copySuccess: "已复制到剪贴板",
     copyErrorTitle: "复制失败",
     copyErrorDescription: "无法访问剪贴板",
+    rtf: "RTF {value}",
   },
   settingsPage: {
     title: "API 设置",
@@ -102,6 +134,7 @@ export const zh: Messages = {
       current: "当前转录模式：{mode}",
       api: "云端 API（需要有效的 API Key）",
       webgpu: "本地 WebGPU（浏览器内推理，无需 API）",
+      tinyasr: "本地 TinyASR（浏览器 CPU/WASM 离线推理，无需 WebGPU 或 API）",
     },
     fields: {
       apiKey: {
@@ -133,10 +166,14 @@ export const zh: Messages = {
     transcriptionCompleteTitle: "转录完成",
     transcriptionCompleteDescriptionApi: "音频已成功转录为文字，费用：{amount}",
     transcriptionCompleteDescriptionWebgpu: "已在浏览器内通过 WebGPU 完成转录",
+    transcriptionCompleteDescriptionTinyasr: "已在浏览器内通过 TinyASR 完成本地转录",
     webgpuUnsupportedTitle: "浏览器不支持 WebGPU",
-    webgpuUnsupportedDescription: "请使用最新版本的 Chrome、Edge 或其他支持 WebGPU 的浏览器",
+    webgpuUnsupportedDescription:
+      "请使用支持 WebGPU 的浏览器，或切换为「本地 TinyASR」模式通过 CPU/WASM 离线转录",
     webgpuInitErrorTitle: "初始化 WebGPU 失败",
     webgpuInitErrorDescription: "无法创建 WebGPU 工作线程，请刷新页面后重试",
+    tinyasrInitErrorTitle: "初始化 TinyASR 失败",
+    tinyasrInitErrorDescription: "无法创建 TinyASR 工作线程，请刷新页面后重试",
     transcriptionFailedTitle: "转录失败",
     transcriptionFailedDescription: "请检查网络连接或重试",
   },
@@ -144,11 +181,16 @@ export const zh: Messages = {
     defaultApi: "请检查 API 密钥和网络连接",
     invalidRequest: "无效的请求参数",
     authentication: "API 密钥无效或已过期",
-    webgpuUnsupported: "当前浏览器不支持 WebGPU",
+    webgpuUnsupported: "当前浏览器不支持 WebGPU，可切换为本地 TinyASR 模式运行",
     webgpuWorkerConflict: "已有 WebGPU 转录任务正在执行",
     webgpuGeneric: "WebGPU 转录失败",
     audioContextUnsupported: "当前环境不支持 AudioContext",
     webgpuPipelineInit: "模型资源加载失败，请检查网络连接后重试",
+    tinyasrWorkerConflict: "已有 TinyASR 转录任务正在执行",
+    tinyasrGeneric: "TinyASR 转录失败",
+    tinyasrModelDownload: "TinyASR 模型下载失败，请检查网络连接后重试",
+    tinyasrWasmInit: "TinyASR WASM 引擎初始化失败，请确认浏览器支持 WebAssembly SIMD",
+    audioDecodeFailed: "无法解码该音频文件，请尝试重新导出为 AAC/MP3/WAV 后重试",
   },
   languageOptions: [
     { value: "auto", label: "自动检测" },
@@ -187,6 +229,7 @@ export const zh: Messages = {
   transcriptionModeOptions: [
     { value: "api", label: "云端 API" },
     { value: "webgpu", label: "本地 WebGPU" },
+    { value: "tinyasr", label: "本地 TinyASR (轻量离线)" },
   ],
   currencyOptions: [
     { value: "USD", label: "美元 (USD)" },
@@ -198,6 +241,7 @@ export const zh: Messages = {
   historyModeLabels: {
     api: "云端 API",
     webgpu: "本地 WebGPU",
+    tinyasr: "本地 TinyASR",
   },
   webgpuModelOptions: [
     { value: "onnx-community/whisper-tiny", label: "Whisper Tiny (~120MB)" },
@@ -207,5 +251,9 @@ export const zh: Messages = {
       value: "onnx-community/whisper-large-v3-turbo",
       label: "Whisper Large v3 Turbo (~1.6GB)",
     },
+  ],
+  tinyasrBeamOptions: [
+    { value: "4", label: "高精度 (Beam 4，推荐)" },
+    { value: "1", label: "快速模式 (Beam 1)" },
   ],
 }
