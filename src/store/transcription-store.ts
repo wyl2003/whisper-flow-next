@@ -27,7 +27,14 @@ export type Language =
 
 export type OutputFormat = "text" | "srt" | "vtt" | "json"
 
-export type TranscriptionMode = 'api' | 'webgpu'
+export type TranscriptionMode = 'api' | 'webgpu' | 'tinyasr'
+
+export interface TranscriptionWord {
+  text: string
+  start: number
+  end: number
+  join?: boolean
+}
 
 export interface TranscriptionResult {
   id: string
@@ -49,6 +56,8 @@ export interface TranscriptionResult {
   metadata?: {
     model?: string
     tps?: number
+    rtf?: number
+    words?: TranscriptionWord[]
   }
 }
 
@@ -68,6 +77,8 @@ interface TranscriptionStore {
   setTranscriptionMode: (mode: TranscriptionMode) => void
   webgpuModel: string
   setWebgpuModel: (model: string) => void
+  tinyasrBeam: 1 | 4
+  setTinyasrBeam: (beam: 1 | 4) => void
 
   // 转录设置
   language: Language
@@ -119,6 +130,8 @@ export const useTranscriptionStore = create<TranscriptionStore>()(
       setTranscriptionMode: (mode: TranscriptionMode) => set({ transcriptionMode: mode }),
       webgpuModel: 'onnx-community/whisper-base',
       setWebgpuModel: (model: string) => set({ webgpuModel: model }),
+      tinyasrBeam: 4,
+      setTinyasrBeam: (beam: 1 | 4) => set({ tinyasrBeam: beam }),
 
       // 转录设置
       language: "auto",

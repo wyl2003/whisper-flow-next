@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { FFmpeg } from '@ffmpeg/ffmpeg'
 import { toBlobURL } from '@ffmpeg/util'
-import { useTranscriptionStore } from '@/store/transcription-store'
+import { useTranscriptionStore, type TranscriptionResult } from '@/store/transcription-store'
 import { useToast } from '@/components/ui/use-toast'
 import { useI18n } from '@/components/i18n-provider'
 import {
@@ -12,9 +12,18 @@ import {
 	normalizeWhisperLanguage,
 	type ChineseScriptPreference,
 } from '@/lib/chinese-script'
+import { generateSRT, generateVTT } from '@/lib/format-transcription'
+import {
+	filterSpokenTinyAsrWords,
+	formatTinyAsrText,
+	groupTinyAsrWordsToSegments,
+	tinyasrLangToAppLanguage,
+	type TinyAsrWord,
+} from '@/lib/tinyasr-models'
 
 const WEBGPU_SAMPLE_RATE = 16000
 const WEBGPU_WORKER_URL = '/workers/webgpu-transcriber.worker.js'
+const TINYASR_WORKER_URL = '/workers/tinyasr-transcriber.worker.js'
 const AUDIO_CONTEXT_UNSUPPORTED = 'AUDIO_CONTEXT_UNSUPPORTED'
 
 interface WebgpuWorkerChunk {
@@ -39,33 +48,46 @@ type WebgpuWorkerMessage =
 	| { status: 'error'; data?: { message?: string; code?: WebgpuWorkerErrorCode } }
 	| { status: string; [key: string]: unknown }
 
-const formatTimestamp = (seconds: number) => {
-	const pad = (num: number) => num.toString().padStart(2, '0')
-	const hours = Math.floor(seconds / 3600)
-	const minutes = Math.floor((seconds % 3600) / 60)
-	const secs = Math.floor(seconds % 60)
-	const ms = Math.floor((seconds % 1) * 1000)
-	return `${pad(hours)}:${pad(minutes)}:${pad(secs)},${ms.toString().padStart(3, '0')}`
+interface TinyAsrWorkerResult {
+	words: TinyAsrWord[]
+	language: string
+	modelFile: string
+	rtf: number
+	wasmVariant: 'relaxed' | 'simd128'
 }
 
-const generateSRT = (segments: Array<{ start: number; end: number; text: string }>) => {
-	return segments
-		.map((segment, index) => {
-			return `${index + 1}\n${formatTimestamp(segment.start)} --> ${formatTimestamp(segment.end)}\n${segment.text}\n`
-		})
-		.join('\n')
-}
+type TinyAsrWorkerErrorCode =
+	| 'wasm-init-failed'
+	| 'model-download-failed'
+	| 'model-load-failed'
+	| 'transcription-failed'
 
-const generateVTT = (segments: Array<{ start: number; end: number; text: string }>) => {
-	return (
-		`WEBVTT\n\n` +
-		segments
-			.map((segment) => {
-				return `${formatTimestamp(segment.start).replace(',', '.')} --> ${formatTimestamp(segment.end).replace(',', '.')}\n${segment.text}\n`
-			})
-			.join('\n')
-	)
-}
+type TinyAsrWorkerMessage =
+	| {
+			jobId?: number
+			status: 'stage'
+			stage: 'loading-wasm' | 'detecting-language' | 'loading-model' | 'transcribing'
+			progress?: number
+	  }
+	| {
+			jobId?: number
+			status: 'download'
+			file: string
+			loaded: number
+			total: number
+			progress: number
+			cached?: boolean
+	  }
+	| {
+			jobId?: number
+			status: 'progress'
+			progress: number
+			positionSec: number
+			durationSec: number
+	  }
+	| { jobId?: number; status: 'complete'; data: TinyAsrWorkerResult }
+	| { jobId?: number; status: 'error'; data?: { code?: TinyAsrWorkerErrorCode; message?: string } }
+	| { jobId?: number; status: string; [key: string]: unknown }
 
 const calculatePrice = (duration: number, pricePerMinute: number) => {
 	const minutes = duration / 60
@@ -91,7 +113,7 @@ const getOfflineAudioContextConstructor = () => {
 }
 
 const resampleAudioBuffer = async (buffer: AudioBuffer, targetSampleRate: number) => {
-	if (buffer.sampleRate === targetSampleRate) {
+	if (buffer.sampleRate === targetSampleRate || buffer.duration <= 0) {
 		return buffer
 	}
 
@@ -102,7 +124,7 @@ const resampleAudioBuffer = async (buffer: AudioBuffer, targetSampleRate: number
 
 	const offlineContext = new OfflineContext(
 		buffer.numberOfChannels,
-		Math.ceil(buffer.duration * targetSampleRate),
+		Math.max(1, Math.ceil(buffer.duration * targetSampleRate)),
 		targetSampleRate
 	)
 
@@ -335,10 +357,12 @@ export function useTranscription() {
 		currency,
 		transcriptionMode,
 		webgpuModel,
+		tinyasrBeam,
 	} = useTranscriptionStore()
 
 	const [ffmpeg] = useState<FFmpeg | null>(() => (typeof window !== 'undefined' ? new FFmpeg() : null))
 	const [progress, setProgress] = useState(0)
+	const [statusText, setStatusText] = useState<string | null>(null)
 	const [isLoading, setIsLoading] = useState(false)
 	const [isFFmpegLoaded, setIsFFmpegLoaded] = useState(false)
 	const workerRef = useRef<Worker | null>(null)
@@ -346,8 +370,15 @@ export function useTranscription() {
 		resolve: (value: WebgpuWorkerResult) => void
 		reject: (reason?: unknown) => void
 	} | null>(null)
+	const tinyasrWorkerRef = useRef<Worker | null>(null)
+	const tinyasrJobIdRef = useRef(0)
+	const tinyasrWorkerPromiseRef = useRef<{
+		jobId: number
+		resolve: (value: TinyAsrWorkerResult) => void
+		reject: (reason?: unknown) => void
+	} | null>(null)
 	const { toast } = useToast()
-	const { t } = useI18n()
+	const { t, locale } = useI18n()
 
 	const handleWorkerMessage = useCallback((event: MessageEvent<WebgpuWorkerMessage>) => {
 		const message = event.data
@@ -407,6 +438,116 @@ export function useTranscription() {
 		}
 		}, [t])
 
+	const handleTinyasrWorkerMessage = useCallback(
+		(event: MessageEvent<TinyAsrWorkerMessage>) => {
+			const message = event.data
+			if (!message || typeof message.status !== 'string') {
+				return
+			}
+
+			const activeJob = tinyasrWorkerPromiseRef.current
+			const msgJobId = typeof message.jobId === 'number' ? message.jobId : undefined
+			if (msgJobId !== undefined && (!activeJob || activeJob.jobId !== msgJobId)) {
+				return
+			}
+
+			switch (message.status) {
+				case 'stage': {
+					const stage = message.stage
+					const stageProgress = typeof message.progress === 'number' ? message.progress : 1
+					if (stage === 'loading-wasm') {
+						setStatusText(t('uploader.status.loadingWasm'))
+						setProgress((prev) => (prev < 18 ? 18 : prev))
+					} else if (stage === 'detecting-language') {
+						setStatusText(t('uploader.status.detectingLanguage'))
+						const target = stageProgress > 0 ? 36 : 18
+						setProgress((prev) => (prev < target ? target : prev))
+					} else if (stage === 'loading-model') {
+						setStatusText(t('uploader.status.loadingModel'))
+						const target = stageProgress > 0 ? 63 : 18
+						setProgress((prev) => (prev < target ? target : prev))
+					} else if (stage === 'transcribing') {
+						setStatusText(t('uploader.status.transcribing', { percent: 0 }))
+						setProgress((prev) => (prev < 64 ? 64 : prev))
+					}
+					break
+				}
+				case 'download': {
+					const rawProgress = typeof message.progress === 'number' ? message.progress : 0
+					const clamped = Math.max(0, Math.min(1, rawProgress))
+					const percent = Math.round(clamped * 100)
+					const fileName = typeof message.file === 'string' ? message.file : ''
+					if (!message.cached) {
+						setStatusText(
+							t('uploader.status.downloadingModel', {
+								name: fileName,
+								percent,
+							})
+						)
+					}
+					let mapped: number
+					if (fileName.startsWith('tinylid')) {
+						mapped = Math.round(18 + clamped * 10)
+					} else if (fileName.startsWith('silero_vad') || fileName.includes('vad')) {
+						mapped = Math.round(28 + clamped * 7)
+					} else if (fileName.startsWith('tinypar')) {
+						mapped = 63
+					} else {
+						mapped = Math.round(38 + clamped * 24)
+					}
+					setProgress((prev) => (mapped > prev ? mapped : prev))
+					break
+				}
+				case 'progress': {
+					const rawProgress = typeof message.progress === 'number' ? message.progress : 0
+					const clamped = Math.max(0, Math.min(1, rawProgress))
+					const percent = Math.round(clamped * 100)
+					setStatusText(t('uploader.status.transcribing', { percent }))
+					const mapped = Math.max(64, Math.min(99, Math.round(64 + clamped * 35)))
+					setProgress((prev) => (mapped > prev ? mapped : prev))
+					break
+				}
+				case 'complete': {
+					setProgress(100)
+					if (activeJob && (msgJobId === undefined || activeJob.jobId === msgJobId)) {
+						tinyasrWorkerPromiseRef.current = null
+						activeJob.resolve(message.data as TinyAsrWorkerResult)
+					}
+					break
+				}
+				case 'error': {
+					const data =
+						(message.data as { code?: TinyAsrWorkerErrorCode; message?: string } | undefined) ?? {}
+					let errorMessage: string
+					switch (data.code) {
+						case 'wasm-init-failed':
+							errorMessage = t('errors.tinyasrWasmInit')
+							break
+						case 'model-download-failed':
+							errorMessage = t('errors.tinyasrModelDownload')
+							break
+						case 'model-load-failed':
+						case 'transcription-failed':
+							errorMessage = data.message || t('errors.tinyasrGeneric')
+							break
+						default:
+							errorMessage = data.message || t('errors.tinyasrGeneric')
+							break
+					}
+
+					if (activeJob && (msgJobId === undefined || activeJob.jobId === msgJobId)) {
+						tinyasrWorkerPromiseRef.current = null
+						activeJob.reject(new Error(errorMessage))
+					}
+					break
+				}
+				default:
+					break
+			}
+		},
+		[t]
+	)
+
 	const ensureWorker = useCallback(() => {
 		if (typeof window === 'undefined') {
 			return null
@@ -414,7 +555,6 @@ export function useTranscription() {
 
 		if (!workerRef.current) {
 			try {
-
 				const worker = new Worker(WEBGPU_WORKER_URL, { type: 'module' })
 				worker.addEventListener('message', handleWorkerMessage)
 				worker.addEventListener('error', (event) => {
@@ -434,11 +574,62 @@ export function useTranscription() {
 		return workerRef.current
 	}, [handleWorkerMessage])
 
+	const tinyasrMessageHandlerRef = useRef(handleTinyasrWorkerMessage)
+	tinyasrMessageHandlerRef.current = handleTinyasrWorkerMessage
+
+	const ensureTinyasrWorker = useCallback(() => {
+		if (typeof window === 'undefined') {
+			return null
+		}
+
+		if (!tinyasrWorkerRef.current) {
+			try {
+				const worker = new Worker(TINYASR_WORKER_URL, { type: 'module' })
+				worker.addEventListener('message', (event: MessageEvent<TinyAsrWorkerMessage>) => {
+					tinyasrMessageHandlerRef.current(event)
+				})
+				worker.addEventListener('error', (event) => {
+					console.error('TinyASR worker error:', event)
+					const err = event.error || new Error(event.message || 'TinyASR worker error')
+					worker.terminate()
+					if (tinyasrWorkerRef.current === worker) {
+						tinyasrWorkerRef.current = null
+					}
+					if (tinyasrWorkerPromiseRef.current) {
+						tinyasrWorkerPromiseRef.current.reject(err)
+						tinyasrWorkerPromiseRef.current = null
+					}
+				})
+				worker.addEventListener('messageerror', (event) => {
+					console.error('TinyASR worker messageerror:', event)
+					worker.terminate()
+					if (tinyasrWorkerRef.current === worker) {
+						tinyasrWorkerRef.current = null
+					}
+					if (tinyasrWorkerPromiseRef.current) {
+						tinyasrWorkerPromiseRef.current.reject(new Error('TinyASR worker message error'))
+						tinyasrWorkerPromiseRef.current = null
+					}
+				})
+				tinyasrWorkerRef.current = worker
+			} catch (error) {
+				console.error('Failed to create TinyASR worker:', error)
+				return null
+			}
+		}
+
+		return tinyasrWorkerRef.current
+	}, [])
+
 	useEffect(() => {
 		return () => {
 			if (workerRef.current) {
 				workerRef.current.terminate()
 				workerRef.current = null
+			}
+			if (tinyasrWorkerRef.current) {
+				tinyasrWorkerRef.current.terminate()
+				tinyasrWorkerRef.current = null
 			}
 		}
 	}, [])
@@ -515,8 +706,8 @@ export function useTranscription() {
 		await ensureFFmpegLoaded()
 
 		try {
-			const inputFileName = `webgpu-input-${Date.now()}.bin`
-			const outputFileName = `webgpu-output-${Date.now()}.wav`
+			const inputFileName = `audio-input-${Date.now()}.bin`
+			const outputFileName = `audio-output-${Date.now()}.wav`
 			const data = new Uint8Array(await file.arrayBuffer())
 			await ffmpeg.writeFile(inputFileName, data)
 			await ffmpeg.exec([
@@ -544,10 +735,10 @@ export function useTranscription() {
 				bufferView.byteOffset + bufferView.byteLength
 			) as ArrayBuffer
 		} catch (error) {
-			console.error('WebGPU 音频转码失败:', error)
-			throw new Error('无法解码该音频文件，请尝试重新导出为 AAC/MP3/WAV 后重试')
+			console.error('Audio WAV transcoding failed:', error)
+			throw new Error(t('errors.audioDecodeFailed'))
 		}
-	}, [ensureFFmpegLoaded, ffmpeg])
+	}, [ensureFFmpegLoaded, ffmpeg, t])
 
 	const transcribeWithApi = useCallback(async (file: File) => {
 		if (!ffmpeg) {
@@ -616,7 +807,21 @@ export function useTranscription() {
 			throw new Error(errorMessage)
 		}
 
-		let result: any
+		type ApiSegment = {
+			id?: number
+			start: number
+			end: number
+			text: string
+			[key: string]: unknown
+		}
+		type ApiVerboseResult = {
+			text: string
+			language?: string
+			segments?: ApiSegment[]
+			[key: string]: unknown
+		}
+
+		let result: ApiVerboseResult | undefined
 		let text: string
 		let segments: Array<{ id: number; start: number; end: number; text: string }>
 
@@ -631,9 +836,10 @@ export function useTranscription() {
 				},
 			]
 		} else {
-			result = await response.json()
-			text = result.text
-			segments = (result.segments || []).map((segment: any, index: number) => ({
+			const parsedResult = (await response.json()) as ApiVerboseResult
+			result = parsedResult
+			text = parsedResult.text
+			segments = (parsedResult.segments || []).map((segment: ApiSegment, index: number) => ({
 				...segment,
 				id: index + 1,
 			}))
@@ -717,8 +923,19 @@ export function useTranscription() {
 	const transcribeWithWebgpu = useCallback(
 		async (file: File) => {
 			try {
-				const hasWebgpu =
-					typeof navigator !== 'undefined' && Boolean((navigator as Navigator & { gpu?: unknown }).gpu)
+				const gpu =
+					typeof navigator !== 'undefined'
+						? (
+								navigator as Navigator & {
+									gpu?: { requestAdapter?: () => Promise<unknown> }
+								}
+							).gpu
+						: undefined
+				let hasWebgpu = Boolean(gpu)
+				if (gpu && typeof gpu.requestAdapter === 'function') {
+					const adapter = await gpu.requestAdapter().catch(() => null)
+					hasWebgpu = Boolean(adapter)
+				}
 
 				if (!hasWebgpu) {
 					toast({
@@ -891,15 +1108,202 @@ export function useTranscription() {
 				}
 			}
 		},
-    [addToHistory, convertToWavArrayBuffer, ensureWorker, language, outputFormat, prompt, t, toast, webgpuModel]
+		[addToHistory, convertToWavArrayBuffer, ensureWorker, language, outputFormat, prompt, t, toast, webgpuModel]
+	)
+
+	const transcribeWithTinyasr = useCallback(
+		async (file: File) => {
+			let jobId: number | null = null
+			try {
+				const worker = ensureTinyasrWorker()
+				if (!worker) {
+					toast({
+						title: t('toasts.tinyasrInitErrorTitle'),
+						description: t('toasts.tinyasrInitErrorDescription'),
+						variant: 'destructive',
+					})
+					throw new Error(t('errors.tinyasrGeneric'))
+				}
+
+				setProgress(5)
+				setStatusText(t('uploader.status.decoding'))
+				let audioBuffer: AudioBuffer
+				try {
+					audioBuffer = await decodeAudioFile(file, () => convertToWavArrayBuffer(file))
+				} catch (error) {
+					const message =
+						error instanceof Error && error.message === AUDIO_CONTEXT_UNSUPPORTED
+							? t('errors.audioContextUnsupported')
+							: error instanceof Error && error.message
+								? error.message
+								: t('errors.tinyasrGeneric')
+					throw new Error(message)
+				}
+
+				setProgress(15)
+				const monoAudio = toMonoFloat32(audioBuffer)
+				const durationFromAudio =
+					Number.isFinite(audioBuffer.duration) && audioBuffer.duration > 0
+						? audioBuffer.duration
+						: monoAudio.length / WEBGPU_SAMPLE_RATE
+				const beam: 1 | 4 = tinyasrBeam === 1 ? 1 : 4
+
+				const result = await new Promise<TinyAsrWorkerResult>((resolve, reject) => {
+					const currentJobId = ++tinyasrJobIdRef.current
+					jobId = currentJobId
+					if (tinyasrWorkerPromiseRef.current) {
+						tinyasrWorkerPromiseRef.current.reject(new Error(t('errors.tinyasrWorkerConflict')))
+					}
+
+					tinyasrWorkerPromiseRef.current = { jobId: currentJobId, resolve, reject }
+
+					try {
+						worker.postMessage(
+							{
+								jobId: currentJobId,
+								audio: monoAudio,
+								language,
+								beam,
+								prompt: prompt || null,
+								uiLocale: locale,
+							},
+							[monoAudio.buffer]
+						)
+					} catch (error) {
+						if (tinyasrWorkerPromiseRef.current?.jobId === currentJobId) {
+							tinyasrWorkerPromiseRef.current = null
+						}
+						reject(error)
+					}
+				})
+
+				const rawWords = result.words ?? []
+				const spokenWords = filterSpokenTinyAsrWords(rawWords)
+				const plainText = formatTinyAsrText(rawWords)
+				const groupedSegments = groupTinyAsrWordsToSegments(rawWords)
+				const segments =
+					groupedSegments.length > 0
+						? groupedSegments
+						: plainText
+							? [
+									{
+										id: 1,
+										start: 0,
+										end: durationFromAudio,
+										text: plainText,
+									},
+								]
+							: []
+
+				const resolvedLanguage =
+					language === 'auto' ? tinyasrLangToAppLanguage(result.language) : language
+				const includeWords = wordTimestamps && outputFormat === 'json'
+				const duration =
+					durationFromAudio > 0
+						? durationFromAudio
+						: segments.length > 0
+							? segments[segments.length - 1].end
+							: 0
+
+				let output = plainText
+				switch (outputFormat) {
+					case 'srt':
+						output = generateSRT(segments)
+						break
+					case 'vtt':
+						output = generateVTT(segments)
+						break
+					case 'json':
+						output = JSON.stringify(
+							{
+								text: plainText,
+								language: resolvedLanguage,
+								segments,
+								...(includeWords ? { words: spokenWords } : {}),
+								...(typeof result.rtf === 'number' ? { rtf: result.rtf } : {}),
+							},
+							null,
+							2
+						)
+						break
+					default:
+						break
+				}
+
+				const packLabel = result.modelFile ? result.modelFile.replace(/\.gz$/, '') : 'tinyasr'
+				const modelLabel = `tinyasr (${packLabel}, ${result.language}, beam=${beam})`
+
+				const transcriptionResult: TranscriptionResult = {
+					id: Date.now().toString(),
+					filename: file.name,
+					duration,
+					text: output,
+					language: resolvedLanguage,
+					created_at: new Date().toISOString(),
+					file_size: file.size,
+					segments,
+					format: outputFormat,
+					actualPrice: 0,
+					mode: 'tinyasr',
+					metadata: {
+						model: modelLabel,
+						rtf: result.rtf,
+						...(includeWords ? { words: spokenWords } : {}),
+					},
+				}
+
+				addToHistory(transcriptionResult)
+				setProgress(100)
+
+				toast({
+					title: t('toasts.transcriptionCompleteTitle'),
+					description: t('toasts.transcriptionCompleteDescriptionTinyasr'),
+				})
+
+				return transcriptionResult
+			} catch (error) {
+				console.error('TinyASR transcription error:', error)
+				toast({
+					title: t('toasts.transcriptionFailedTitle'),
+					description:
+						error instanceof Error && error.message
+							? error.message
+							: t('toasts.transcriptionFailedDescription'),
+					variant: 'destructive',
+				})
+				throw error
+			} finally {
+				if (jobId !== null && tinyasrWorkerPromiseRef.current?.jobId === jobId) {
+					tinyasrWorkerPromiseRef.current = null
+				}
+			}
+		},
+		[
+			addToHistory,
+			convertToWavArrayBuffer,
+			ensureTinyasrWorker,
+			language,
+			locale,
+			outputFormat,
+			prompt,
+			t,
+			tinyasrBeam,
+			toast,
+			wordTimestamps,
+		]
 	)
 
 	const transcribe = useCallback(
 		async (file: File) => {
 			setIsLoading(true)
 			setProgress(0)
+			setStatusText(null)
 
 			try {
+				if (transcriptionMode === 'tinyasr') {
+					return await transcribeWithTinyasr(file)
+				}
+
 				if (transcriptionMode === 'webgpu') {
 					return await transcribeWithWebgpu(file)
 				}
@@ -911,14 +1315,16 @@ export function useTranscription() {
 			} finally {
 				setIsLoading(false)
 				setProgress(0)
+				setStatusText(null)
 			}
 		},
-		[transcribeWithApi, transcribeWithWebgpu, transcriptionMode]
+		[transcribeWithApi, transcribeWithTinyasr, transcribeWithWebgpu, transcriptionMode]
 	)
 
 	return {
 		transcribe,
 		progress,
 		isLoading,
+		statusText,
 	}
 }

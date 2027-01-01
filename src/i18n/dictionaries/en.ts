@@ -14,6 +14,8 @@ export const en: Messages = {
       "local transcription",
       "offline transcription",
       "WebGPU",
+      "TinyASR",
+      "WebAssembly",
       "Whisper",
       "OpenAI",
       "privacy",
@@ -22,7 +24,7 @@ export const en: Messages = {
     openGraph: {
       title: "Whisper Flow",
       description:
-        "Free and privacy-first speech-to-text that runs with WebGPU directly in your browser.",
+        "Free and privacy-first speech-to-text running locally in your browser with WebGPU and TinyASR (WASM).",
     },
   },
   navigation: {
@@ -42,8 +44,17 @@ export const en: Messages = {
     dropIdleSubtitle: "Supports MP3, WAV, M4A, MP4 and more",
     estimatedPrice: "Estimated cost: {amount}",
     localMode: "WebGPU transcription runs locally. No API costs.",
+    localModeTinyasr: "TinyASR runs locally via WebAssembly (CPU). No WebGPU or API costs.",
     buttonIdle: "Start transcription",
     buttonLoading: "Transcribing {progress}%",
+    status: {
+      decoding: "Decoding audio...",
+      loadingWasm: "Loading TinyASR engine...",
+      downloadingModel: "Downloading model {name} ({percent}%)",
+      detectingLanguage: "Detecting language...",
+      loadingModel: "Initializing language model...",
+      transcribing: "Transcribing locally ({percent}%)",
+    },
   },
   transcriptionSettings: {
     title: "Transcription settings",
@@ -51,12 +62,29 @@ export const en: Messages = {
       label: "Transcription mode",
       placeholder: "Choose a transcription mode",
       description:
-        "Cloud API requires a valid API key. WebGPU runs inference locally in your browser (requires a WebGPU-enabled browser; the first load can take longer).",
+        "Cloud API requires a valid API key. Local WebGPU runs Whisper on GPU. Local TinyASR (CPU/WASM) runs offline without WebGPU using lightweight ~30–38 MB language packs.",
+    },
+    webgpuUnavailableBanner: {
+      title: "WebGPU is not supported in this browser",
+      description: "Switch to Local TinyASR (CPU/WASM) to transcribe offline without WebGPU.",
+      switchButton: "Switch to Local TinyASR",
     },
     webgpuModel: {
       label: "WebGPU model",
       placeholder: "Choose a model",
       description: "Larger models are more accurate but take longer to load and run.",
+    },
+    tinyasrBeam: {
+      label: "Decoding accuracy (Beam Search)",
+      placeholder: "Choose decoding accuracy",
+      description:
+        "Beam 4 provides higher accuracy and enables prompt context biasing; Beam 1 is faster with lower CPU usage.",
+    },
+    tinyasrPackHint: {
+      fixedLanguage:
+        "Selected language pack {file} is ~{size} (plus ~1.9 MB VAD). Downloaded once and cached in your browser for offline reuse.",
+      autoLanguage:
+        "Auto-detect downloads TinyLID (~3.7 MB) and VAD (~1.9 MB) first, then caches the detected language pack (~30–38 MB) in your browser.",
     },
     language: {
       label: "Language",
@@ -71,16 +99,21 @@ export const en: Messages = {
       label: "Temperature ({value})",
       description:
         "Higher values produce more random results, while lower values make output more focused and deterministic.",
+      disabledTinyasr: "TinyASR uses deterministic beam search and does not support temperature.",
     },
     prompt: {
       label: "Prompt",
       placeholder: "Add context or guidance to improve transcription quality...",
       description: "Provide optional context or instructions to improve transcription accuracy.",
+      descriptionTinyasr:
+        "TinyASR uses the prompt for context biasing (e.g., proper nouns and domain terms; active in Beam 4 mode).",
     },
     wordTimestamps: {
       label: "Word-level timestamps",
       helperApi: "Generate timestamps for each word (available when JSON output is selected).",
       helperWebgpu: "Word-level timestamps are not available in WebGPU mode.",
+      helperTinyasr:
+        "Include TinyASR native word-level timestamps in JSON output (available when JSON output is selected).",
     },
   },
   history: {
@@ -92,6 +125,7 @@ export const en: Messages = {
     copySuccess: "Copied to clipboard",
     copyErrorTitle: "Copy failed",
     copyErrorDescription: "Unable to access the clipboard",
+    rtf: "RTF {value}",
   },
   settingsPage: {
     title: "API Settings",
@@ -101,6 +135,7 @@ export const en: Messages = {
       current: "Current transcription mode: {mode}",
       api: "Cloud API (requires a valid API key)",
       webgpu: "Local WebGPU (runs in the browser without an API)",
+      tinyasr: "Local TinyASR (offline CPU/WASM in the browser, no WebGPU or API required)",
     },
     fields: {
       apiKey: {
@@ -132,10 +167,15 @@ export const en: Messages = {
     transcriptionCompleteTitle: "Transcription complete",
     transcriptionCompleteDescriptionApi: "Audio transcribed successfully. Cost: {amount}",
     transcriptionCompleteDescriptionWebgpu: "Finished transcription with WebGPU in the browser.",
+    transcriptionCompleteDescriptionTinyasr:
+      "Finished local transcription with TinyASR in the browser.",
     webgpuUnsupportedTitle: "WebGPU not supported",
-    webgpuUnsupportedDescription: "Use the latest Chrome, Edge, or another WebGPU-enabled browser.",
+    webgpuUnsupportedDescription:
+      "Use a WebGPU-enabled browser, or switch to Local TinyASR mode for offline CPU/WASM transcription.",
     webgpuInitErrorTitle: "WebGPU initialization failed",
     webgpuInitErrorDescription: "Could not create the WebGPU worker. Please refresh and try again.",
+    tinyasrInitErrorTitle: "TinyASR initialization failed",
+    tinyasrInitErrorDescription: "Could not create the TinyASR worker. Please refresh and try again.",
     transcriptionFailedTitle: "Transcription failed",
     transcriptionFailedDescription: "Something went wrong during transcription.",
   },
@@ -143,11 +183,21 @@ export const en: Messages = {
     defaultApi: "Check your API key and network connection",
     invalidRequest: "Invalid request parameters",
     authentication: "Your API key is invalid or expired",
-    webgpuUnsupported: "WebGPU is not supported in this browser",
+    webgpuUnsupported:
+      "WebGPU is not supported in this browser. You can switch to Local TinyASR mode instead.",
     webgpuWorkerConflict: "Another WebGPU transcription task is already running",
     webgpuGeneric: "WebGPU transcription failed",
     audioContextUnsupported: "AudioContext is not supported in this browser",
-    webgpuPipelineInit: "Failed to load WebGPU model resources. Check your connection and try again.",
+    webgpuPipelineInit:
+      "Failed to load WebGPU model resources. Check your connection and try again.",
+    tinyasrWorkerConflict: "Another TinyASR transcription task is already running",
+    tinyasrGeneric: "TinyASR transcription failed",
+    tinyasrModelDownload:
+      "Failed to download TinyASR model files. Check your connection and try again.",
+    tinyasrWasmInit:
+      "Failed to initialize TinyASR WASM engine. Ensure your browser supports WebAssembly SIMD.",
+    audioDecodeFailed:
+      "Unable to decode this audio file. Please export it as AAC/MP3/WAV and try again.",
   },
   languageOptions: [
     { value: "auto", label: "Auto detect" },
@@ -157,8 +207,8 @@ export const en: Messages = {
     { value: "en", label: "English" },
     { value: "ja", label: "Japanese" },
     { value: "ko", label: "Korean" },
-  { value: "fr", label: "French" },
-  { value: "de", label: "German" },
+    { value: "fr", label: "French" },
+    { value: "de", label: "German" },
     { value: "es", label: "Spanish" },
     { value: "ru", label: "Russian" },
     { value: "it", label: "Italian" },
@@ -186,6 +236,7 @@ export const en: Messages = {
   transcriptionModeOptions: [
     { value: "api", label: "Cloud API" },
     { value: "webgpu", label: "Local WebGPU" },
+    { value: "tinyasr", label: "Local TinyASR (CPU/WASM)" },
   ],
   currencyOptions: [
     { value: "USD", label: "US Dollar (USD)" },
@@ -197,6 +248,7 @@ export const en: Messages = {
   historyModeLabels: {
     api: "Cloud API",
     webgpu: "Local WebGPU",
+    tinyasr: "Local TinyASR",
   },
   webgpuModelOptions: [
     { value: "onnx-community/whisper-tiny", label: "Whisper Tiny (~120MB)" },
@@ -206,5 +258,9 @@ export const en: Messages = {
       value: "onnx-community/whisper-large-v3-turbo",
       label: "Whisper Large v3 Turbo (~1.6GB)",
     },
+  ],
+  tinyasrBeamOptions: [
+    { value: "4", label: "High accuracy (Beam 4, recommended)" },
+    { value: "1", label: "Fast greedy (Beam 1)" },
   ],
 }

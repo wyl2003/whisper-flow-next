@@ -5,11 +5,17 @@ interface Segment {
   text: string
 }
 
+function clampNonNegative(seconds: number): number {
+  return Number.isFinite(seconds) && seconds > 0 ? seconds : 0
+}
+
 function formatTimestamp(seconds: number): string {
-  const hours = Math.floor(seconds / 3600)
-  const minutes = Math.floor((seconds % 3600) / 60)
-  const secs = Math.floor(seconds % 60)
-  const ms = Math.floor((seconds % 1) * 1000)
+  const safeSeconds = clampNonNegative(seconds)
+  const totalMs = Math.round(safeSeconds * 1000)
+  const hours = Math.floor(totalMs / 3600000)
+  const minutes = Math.floor((totalMs % 3600000) / 60000)
+  const secs = Math.floor((totalMs % 60000) / 1000)
+  const ms = totalMs % 1000
 
   return `${hours.toString().padStart(2, "0")}:${minutes
     .toString()
@@ -18,12 +24,26 @@ function formatTimestamp(seconds: number): string {
     .padStart(3, "0")}`
 }
 
+function sanitizeCueText(text: string): string {
+  const safeText = typeof text === "string" ? text : ""
+  return safeText
+    .replace(/\r\n?/g, "\n")
+    .replace(/\n[ \t]*\n+/g, "\n")
+    .trim()
+}
+
+function sanitizeVttCueText(text: string): string {
+  return sanitizeCueText(text).replace(/-->/g, "--&gt;")
+}
+
 export function generateSRT(segments: Segment[]): string {
   return segments
     .map((segment, index) => {
+      const start = clampNonNegative(segment.start)
+      const end = Math.max(start, clampNonNegative(segment.end))
       return `${index + 1}
-${formatTimestamp(segment.start)} --> ${formatTimestamp(segment.end)}
-${segment.text.trim()}
+${formatTimestamp(start)} --> ${formatTimestamp(end)}
+${sanitizeCueText(segment.text)}
 `
     })
     .join("\n")
@@ -34,11 +54,11 @@ export function generateVTT(segments: Segment[]): string {
 
 ${segments
   .map((segment) => {
-    return `${formatTimestamp(segment.start).replace(",", ".")} --> ${formatTimestamp(
-      segment.end
-    ).replace(",", ".")}
-${segment.text.trim()}
+    const start = clampNonNegative(segment.start)
+    const end = Math.max(start, clampNonNegative(segment.end))
+    return `${formatTimestamp(start).replace(",", ".")} --> ${formatTimestamp(end).replace(",", ".")}
+${sanitizeVttCueText(segment.text)}
 `
   })
   .join("\n")}`
-} 
+}

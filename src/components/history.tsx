@@ -6,6 +6,7 @@ import { generateSRT, generateVTT } from "@/lib/format-transcription"
 import { formatBytes } from "@/lib/format-bytes"
 import { formatDuration } from "@/lib/format-duration"
 import { formatPrice } from "@/lib/calculate-price"
+import { tinyasrLangToAppLanguage } from "@/lib/tinyasr-models"
 import { useTranscriptionStore } from "@/store/transcription-store"
 import type { TranscriptionResult } from "@/store/transcription-store"
 import { Button } from "@/components/ui/button"
@@ -30,7 +31,10 @@ export function History() {
   const outputFormats = messages.historyOutputFormatOptions
   const modeLabels = messages.historyModeLabels
 
-  const downloadTranscription = (item: any) => {
+  const getLanguageLabel = (languageCode: string) =>
+    languageMap[languageCode] || languageMap[tinyasrLangToAppLanguage(languageCode)] || languageCode
+
+  const downloadTranscription = (item: TranscriptionResult) => {
     const format = exportFormats[item.id] || item.format || "text"
     let content = ""
     let extension = ""
@@ -73,7 +77,7 @@ export function History() {
         description: t("history.copySuccess"),
       })
       setTimeout(() => setCopiedId(null), 2000)
-    } catch (err) {
+    } catch {
       toast({
         title: t("history.copyErrorTitle"),
         description: t("history.copyErrorDescription"),
@@ -94,7 +98,7 @@ export function History() {
     <div className="space-y-4">
       <h2 className="text-lg font-semibold px-4 sm:px-0">{t("history.title")}</h2>
       <div className="space-y-4">
-  {history.map((item: TranscriptionResult) => (
+        {history.map((item: TranscriptionResult) => (
           <div
             key={item.id}
             className="p-4 border-b sm:border sm:rounded-lg bg-card space-y-4"
@@ -116,7 +120,7 @@ export function History() {
                   <span>•</span>
                   <span>{formatDuration(item.duration)}</span>
                   <span>•</span>
-                  <span>{languageMap[item.language] || item.language}</span>
+                  <span>{getLanguageLabel(item.language)}</span>
                   {modeLabels[(item.mode ?? "api")] && (
                     <>
                       <span>•</span>
@@ -127,6 +131,12 @@ export function History() {
                     <>
                       <span>•</span>
                       <span>{item.metadata.model}</span>
+                    </>
+                  )}
+                  {typeof item.metadata?.rtf === "number" && (
+                    <>
+                      <span>•</span>
+                      <span>{t("history.rtf", { value: item.metadata.rtf.toFixed(2) })}</span>
                     </>
                   )}
                 </div>
